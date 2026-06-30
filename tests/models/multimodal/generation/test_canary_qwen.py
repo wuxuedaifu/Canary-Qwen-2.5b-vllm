@@ -80,8 +80,8 @@ def test_resolve_perception_dtype():
     assert _resolve_perception_dtype(_Cfg3(), torch.bfloat16) == torch.float32
 
 
-# Skip all tests if NeMo is not available
-pytestmark = pytest.mark.skipif(
+# Decorator for tests requiring NeMo
+requires_nemo = pytest.mark.skipif(
     not _check_nemo_available(),
     reason="NeMo toolkit is required for Canary-Qwen model. "
     "Install with: pip install nemo_toolkit[asr,tts]",
@@ -149,6 +149,7 @@ def run_transcription_test(
     return vllm_outputs
 
 
+@requires_nemo
 @pytest.mark.parametrize("dtype", ["bfloat16"])
 @pytest.mark.parametrize("max_tokens", [128])
 @pytest.mark.parametrize("num_logprobs", [5])
@@ -184,6 +185,7 @@ def test_canary_qwen_transcription(
     assert len(text) > 0, "No text generated"
 
 
+@requires_nemo
 @pytest.mark.parametrize("dtype", ["bfloat16"])
 @pytest.mark.parametrize("max_tokens", [64])
 @pytest.mark.parametrize("num_logprobs", [5])
@@ -225,6 +227,7 @@ def test_canary_qwen_with_different_configs(
 
 
 # Online serving tests
+@requires_nemo
 @pytest.fixture
 def server(audio_assets: AudioTestAssets):
     """Start vLLM server for online serving tests."""
@@ -266,6 +269,7 @@ async def client(server):
         yield async_client
 
 
+@requires_nemo
 @pytest.mark.asyncio
 async def test_canary_qwen_online_serving(
     client, audio_assets: AudioTestAssets
