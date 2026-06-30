@@ -60,3 +60,15 @@ class OnlineProcessor:
         new_committed = self._buf.flush()
         self._trim()
         return new_committed, self._buf.partial()
+
+    async def process_async(self, async_transcribe) -> tuple[list[str], list[str]]:
+        """Like `process`, but awaits an async `transcribe(audio, sr)`."""
+        if self._unprocessed < self.min_chunk:
+            return [], []
+        self._unprocessed = 0
+
+        text = await async_transcribe(self._audio, self.sr)
+        self._buf.insert(text.split())
+        new_committed = self._buf.flush()
+        self._trim()
+        return new_committed, self._buf.partial()
