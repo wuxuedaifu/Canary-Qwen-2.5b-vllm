@@ -61,3 +61,35 @@ def lcs_merge_transcripts(transcripts: list[list[str]]) -> list[str]:
         cut_a, cut_b = _lcs_indices(merged, nxt)
         merged = merged + list(nxt)[cut_b:]
     return merged
+
+
+_PROMPT = (
+    "<|im_start|>user\nTranscribe the following: "
+    "<|audioplaceholder|><|im_end|>\n<|im_start|>assistant\n"
+)
+
+
+def transcribe_longform(
+    llm,
+    audio,
+    sr: int = 16000,
+    window_s: float = 30.0,
+    overlap_s: float = 1.0,
+    max_tokens: int = 1024,
+) -> str:
+    """Transcribe an arbitrarily long mono waveform with overlap + LCS merge.
+
+    `audio` is a 1-D numpy array of 16 kHz samples. `llm` is a vLLM `LLM`
+    holding canary-qwen. Returns the merged transcript string.
+    """
+    from vllm import SamplingParams
+
+    windows = split_windows(len(audio), sr, window_s, overlap_s)
+    requests = [
+        {"prompt": _PROMPT, "multi_modal_data": {"audio": audio[s:e]}}
+        for s, e in windows
+    ]
+    sampling = SamplingParams(max_tokens=max_tokens, temperature=0.0, n=1)
+    outputs = llm.generate(requests, sampling_params=sampling)
+    per_window = [out.outputs[0].text.split() for out in outputs]
+    return " ".join(lcs_merge_transcripts(per_window))
