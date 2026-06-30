@@ -53,3 +53,10 @@ def test_online_processor_caps_buffer():
         proc.insert_audio(np.zeros(sr, dtype=np.float32))
         proc.process()
     assert proc.buffer_seconds() <= 3.0 + 1e-6
+
+
+def test_vad_gate_noop_allows_processing():
+    from vad import VADGate
+
+    gate = VADGate(enabled=False)  # no silero dependency required
+    assert gate.is_speech(np.ones(16000, dtype=np.float32), 16000) is True

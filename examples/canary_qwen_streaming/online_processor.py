@@ -27,11 +27,13 @@ class OnlineProcessor:
         sr: int = 16000,
         min_chunk_s: float = 1.0,
         max_buffer_s: float = 25.0,
+        vad=None,
     ) -> None:
         self.backend = backend
         self.sr = sr
         self.min_chunk = int(round(min_chunk_s * sr))
         self.max_buffer = int(round(max_buffer_s * sr))
+        self.vad = vad
         self._audio = np.zeros(0, dtype=np.float32)
         self._unprocessed = 0  # samples added since last process()
         self._buf = HypothesisBuffer()
@@ -55,6 +57,10 @@ class OnlineProcessor:
             return [], []
         self._unprocessed = 0
 
+        if self.vad is not None and not self.vad.is_speech(self._audio, self.sr):
+            self._trim()
+            return [], self._buf.partial()
+
         text = self.backend.transcribe(self._audio, self.sr)
         self._buf.insert(text.split())
         new_committed = self._buf.flush()
@@ -66,6 +72,10 @@ class OnlineProcessor:
         if self._unprocessed < self.min_chunk:
             return [], []
         self._unprocessed = 0
+
+        if self.vad is not None and not self.vad.is_speech(self._audio, self.sr):
+            self._trim()
+            return [], self._buf.partial()
 
         text = await async_transcribe(self._audio, self.sr)
         self._buf.insert(text.split())
