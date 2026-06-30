@@ -226,6 +226,50 @@ def test_canary_qwen_with_different_configs(
     assert len(tokens) > 0, "No tokens generated"
 
 
+@requires_nemo
+@pytest.mark.parametrize("dtype", ["bfloat16"])
+def test_canary_qwen_long_audio_not_truncated(
+    vllm_runner,
+    audio_assets: AudioTestAssets,
+    dtype: str,
+) -> None:
+    """Long concatenated audio must not be truncated (fp32 perception).
+
+    Regression for the bf16-encoder bug: long inputs dropped trailing spans.
+    The perception module runs in fp32 (default) even though the LLM is bf16.
+    `long_audio` ~= clip0 + clip1 + clip0, so it must yield clearly more words
+    than clip0 alone; the bf16 bug truncated long audio toward the short length.
+    """
+    import numpy as np
+
+    clip0, sr0 = audio_assets[0].audio_and_sample_rate
+    clip1, sr1 = audio_assets[1].audio_and_sample_rate
+    assert sr0 == 16000 and sr1 == 16000
+
+    silence = np.zeros(int(0.5 * 16000), dtype=clip0.dtype)
+    long_audio = np.concatenate([clip0, silence, clip1, silence, clip0])
+
+    prompt = _get_prompt_with_audio("Transcribe the following:")
+    outputs = run_transcription_test(
+        vllm_runner,
+        [
+            (prompt, [(clip0, 16000)]),
+            (prompt, [(long_audio, 16000)]),
+        ],
+        MODEL_NAME,
+        dtype=dtype,
+        max_tokens=512,
+        num_logprobs=5,
+    )
+    short_words = len(outputs[0][1].split())
+    long_words = len(outputs[1][1].split())
+    print("SHORT:", outputs[0][1])
+    print("LONG :", outputs[1][1])
+    assert long_words >= 1.5 * short_words, (
+        f"Long audio truncated: {long_words} words vs short {short_words}"
+    )
+
+
 # Online serving tests
 @requires_nemo
 @pytest.fixture
