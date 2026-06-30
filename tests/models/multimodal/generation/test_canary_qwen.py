@@ -58,6 +58,28 @@ def test_canary_qwen_config_perception_dtype_default():
     assert cfg2.perception_dtype == "bfloat16"
 
 
+def test_resolve_perception_dtype():
+    import torch
+
+    from vllm.model_executor.models.canary_qwen import _resolve_perception_dtype
+
+    class _Cfg:
+        perception_dtype = "float32"
+
+    assert _resolve_perception_dtype(_Cfg(), torch.bfloat16) == torch.float32
+
+    class _Cfg2:
+        perception_dtype = "bfloat16"
+
+    assert _resolve_perception_dtype(_Cfg2(), torch.bfloat16) == torch.bfloat16
+
+    # Missing attribute -> default fp32
+    class _Cfg3:
+        pass
+
+    assert _resolve_perception_dtype(_Cfg3(), torch.bfloat16) == torch.float32
+
+
 # Skip all tests if NeMo is not available
 pytestmark = pytest.mark.skipif(
     not _check_nemo_available(),

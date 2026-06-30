@@ -61,6 +61,22 @@ _AUDIO_PLACEHOLDER_TOKEN = "<|audioplaceholder|>"
 _SAMPLING_RATE = 16000
 _MAX_AUDIO_DURATION_S = 40.0
 
+_STR_TO_DTYPE = {
+    "float32": torch.float32,
+    "float16": torch.float16,
+    "bfloat16": torch.bfloat16,
+}
+
+
+def _resolve_perception_dtype(config, llm_dtype: torch.dtype) -> torch.dtype:
+    """Resolve the dtype to run the NeMo perception module in.
+
+    Defaults to fp32 (matching NeMo). An explicit unknown value falls back to
+    fp32 as well, since fp32 is always numerically safe for the encoder.
+    """
+    name = getattr(config, "perception_dtype", "float32") or "float32"
+    return _STR_TO_DTYPE.get(name, torch.float32)
+
 
 class CanaryQwenAudioInputs(TensorSchema):
     """Audio input features for Canary-Qwen. Shapes: b=batch, t=time samples."""
@@ -340,11 +356,14 @@ class CanaryQwenForConditionalGeneration(
             architectures=["Qwen3ForCausalLM"],
         )
 
+        self.llm_dtype = next(self.language_model.parameters()).dtype
+        self.perception_dtype = _resolve_perception_dtype(config, self.llm_dtype)
+
         self.perception_config = getattr(config, "perception", None)
         self.perception = _load_nemo_perception_module(
             self.perception_config,
             device=next(self.language_model.parameters()).device,
-            dtype=next(self.language_model.parameters()).dtype,
+            dtype=self.perception_dtype,
         )
 
         self._audio_locator_tag = getattr(
@@ -459,7 +478,7 @@ class CanaryQwenForConditionalGeneration(
             )
         result = []
         for i, size in enumerate(audio_embed_lens.cpu()):
-            result.append(audio_embeds[i, :size])
+            result.append(audio_embeds[i, :size].to(self.llm_dtype))
         return tuple(result)
 
     def get_language_model(self) -> nn.Module:
