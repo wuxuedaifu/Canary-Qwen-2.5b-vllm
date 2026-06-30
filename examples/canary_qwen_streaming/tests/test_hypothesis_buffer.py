@@ -48,3 +48,19 @@ def test_never_uncommits():
     buf.insert("a b".split())
     buf.flush()
     assert buf.committed == "a b c".split()
+
+
+def test_commits_after_window_trims_off_committed_prefix():
+    """After the audio window trims, hypotheses no longer start with the
+    earliest committed words. Commit must still advance by aligning on the
+    committed *tail* (content), not absolute length."""
+    buf = HypothesisBuffer()
+    buf.insert("a b c".split()); buf.flush()
+    buf.insert("a b c d".split())
+    assert buf.flush() == ["a", "b", "c"]
+    # window trims: 'a' scrolls out -> hypothesis starts at 'b'
+    buf.insert("b c d e".split())
+    assert buf.flush() == ["d"]
+    buf.insert("c d e f".split())
+    assert buf.flush() == ["e"]
+    assert buf.committed == ["a", "b", "c", "d", "e"]

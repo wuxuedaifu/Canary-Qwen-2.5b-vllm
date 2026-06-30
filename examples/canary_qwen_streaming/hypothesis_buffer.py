@@ -16,11 +16,23 @@ class HypothesisBuffer:
         self._new_tail: list[str] = []
 
     def insert(self, tokens: list[str]) -> None:
-        """Supply the full hypothesis for the current window."""
-        # Drop the portion already committed; align on committed length.
-        n = len(self.committed)
-        # Guard against a shorter hypothesis that cannot retract commitments.
-        self._new_tail = list(tokens[n:]) if len(tokens) > n else []
+        """Supply the full hypothesis for the current (possibly trimmed) window.
+
+        Align to committed history by CONTENT, not length: a trimmed audio
+        window may drop the earliest committed words, so the new hypothesis
+        starts only with the most-recently-committed words still in the window.
+        Take the longest suffix of `committed` that prefixes `tokens` and treat
+        everything after it as the new, uncommitted tail. This stops a trimmed
+        window from freezing commits or skipping a span.
+        """
+        self._new_tail = self._strip_committed_overlap(tokens)
+
+    def _strip_committed_overlap(self, tokens: list[str]) -> list[str]:
+        max_k = min(len(self.committed), len(tokens))
+        for k in range(max_k, 0, -1):
+            if self.committed[-k:] == tokens[:k]:
+                return list(tokens[k:])
+        return list(tokens)
 
     def flush(self) -> list[str]:
         """Commit the common prefix of the two most recent hypotheses."""

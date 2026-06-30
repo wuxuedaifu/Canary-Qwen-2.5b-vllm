@@ -9,6 +9,7 @@ Then open http://localhost:8001/ in a browser.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 
@@ -31,6 +32,18 @@ def get_asr() -> StreamingASR:
     return _asr
 
 
+@app.on_event("startup")
+async def _preload() -> None:
+    get_asr()
+
+
+def _pcm_from_bytes(data: bytes) -> "np.ndarray":
+    # Drop a trailing odd byte so int16 view never raises.
+    if len(data) % 2:
+        data = data[:-1]
+    return np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
+
+
 @app.get("/")
 async def index() -> HTMLResponse:
     here = os.path.dirname(os.path.abspath(__file__))
@@ -47,8 +60,14 @@ async def transcribe(ws: WebSocket) -> None:
     try:
         while True:
             data = await ws.receive_bytes()
-            pcm = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
-            proc.insert_audio(pcm)
+            proc.insert_audio(_pcm_from_bytes(data))
+            # Coalesce: pull frames already queued so one decode covers them.
+            while True:
+                try:
+                    data = await asyncio.wait_for(ws.receive_bytes(), timeout=0.005)
+                except asyncio.TimeoutError:
+                    break
+                proc.insert_audio(_pcm_from_bytes(data))
             new_committed, partial = await proc.process_async(asr.transcribe)
             committed_words.extend(new_committed)
             if new_committed or partial:

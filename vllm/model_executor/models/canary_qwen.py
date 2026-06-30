@@ -458,7 +458,7 @@ class CanaryQwenForConditionalGeneration(
     ) -> tuple[torch.Tensor, ...]:
         if audio_input["type"] == "audio_embeds":
             audio_embeds = audio_input["audio_embeds"]
-            return tuple(audio_embeds) if isinstance(audio_embeds, torch.Tensor) else tuple(audio_embeds)
+            return tuple(e.to(self.llm_dtype) for e in audio_embeds)
 
         audio_signal = audio_input["audio_signal"]
         audio_signal_length = audio_input["audio_signal_length"]

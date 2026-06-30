@@ -38,18 +38,13 @@ def split_windows(
     return windows
 
 
-def _lcs_indices(a: list[str], b: list[str]) -> tuple[int, int]:
-    """Return (i, j): split a at i and b at j so a[:i] + b[j:] joins cleanly.
-
-    Finds the longest suffix of `a` that matches a prefix of `b` (the overlap
-    region) and returns the cut points just inside that match. Falls back to
-    pure concatenation when no overlap is found.
-    """
+def _suffix_prefix_overlap(a: list[str], b: list[str]) -> int:
+    """Length of the longest suffix of `a` that is a prefix of `b` (0 if none)."""
     max_k = min(len(a), len(b))
     for k in range(max_k, 0, -1):
         if a[-k:] == b[:k]:
-            return len(a) - k, k
-    return len(a), 0
+            return k
+    return 0
 
 
 def lcs_merge_transcripts(transcripts: list[list[str]]) -> list[str]:
@@ -58,8 +53,8 @@ def lcs_merge_transcripts(transcripts: list[list[str]]) -> list[str]:
         return []
     merged = list(transcripts[0])
     for nxt in transcripts[1:]:
-        cut_a, cut_b = _lcs_indices(merged, nxt)
-        merged = merged + list(nxt)[cut_b:]
+        k = _suffix_prefix_overlap(merged, nxt)
+        merged = merged + list(nxt)[k:]
     return merged
 
 
