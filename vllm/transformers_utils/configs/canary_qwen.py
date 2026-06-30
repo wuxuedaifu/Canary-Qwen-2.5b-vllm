@@ -37,6 +37,10 @@ class CanaryQwenConfig(PretrainedConfig):
         prevent_freeze_params: list[str] | None = None,
         # Whether to load pretrained weights for submodules
         pretrained_weights: bool = True,
+        # Precision for the NeMo perception module (encoder + preprocessor).
+        # NeMo runs these in fp32; running in the LLM's bf16 causes
+        # length-dependent activation drift. Keep fp32 by default.
+        perception_dtype: str = "float32",
         # Text config (for LLM)
         text_config: dict[str, Any] | None = None,
         **kwargs,
@@ -49,6 +53,7 @@ class CanaryQwenConfig(PretrainedConfig):
         self.lora = lora
         self.prevent_freeze_params = prevent_freeze_params or []
         self.pretrained_weights = pretrained_weights
+        self.perception_dtype = perception_dtype
 
         # Create text config for the LLM backbone
         if text_config is not None:

@@ -48,6 +48,14 @@ def _check_nemo_available():
         return False
 
 
+def test_canary_qwen_config_perception_dtype_default():
+    from vllm.transformers_utils.configs.canary_qwen import CanaryQwenConfig
+
+    cfg = CanaryQwenConfig()
+    assert cfg.perception_dtype == "float32"
+
+    cfg2 = CanaryQwenConfig(perception_dtype="bfloat16")
+    assert cfg2.perception_dtype == "bfloat16"
 
 
 # Skip all tests if NeMo is not available
