@@ -31,40 +31,55 @@ model "removes big chunks of transcripts." The original author observed that
 the encoder's intermediate activations diverge from a pure-NeMo run, with the
 divergence growing with input length.
 
-## Root cause (diagnosed)
+## Root cause (CONFIRMED — corrected 2026-07-01)
 
-The encoder is NeMo's own module, so identical code should give identical
-activations — *if the inputs and precision match*. They do not match on
-**precision**:
+> This section was rewritten after an end-to-end investigation on an H200 with
+> the real checkpoint + NeMo. The original hypothesis in this spec (bf16
+> precision in the perception encoder) was **wrong** — see "Investigation" below.
 
-`canary_qwen.py` loads the perception module as
+**The LLM's `rope_theta` was 100× too small.** `CanaryQwenConfig` built the LLM
+`text_config` as a **`Qwen2Config` with no `rope_theta`**, which defaults to
+**10000**. The backbone is **Qwen3-1.7B, which uses `rope_theta = 1_000_000`**.
+A 100×-wrong RoPE base frequency corrupts positional encoding in a
+**length-dependent** way: at small positions (short audio) the phase error is
+negligible, but it accumulates with position, so long audio's later tokens get
+badly wrong RoPE and attention collapses — the model drops increasingly large
+transcript chunks. Short audio (<~10 s) transcribes fine; longer audio degrades.
+This matches every reported symptom, and it is deterministic (fp32 == bf16).
 
-```python
-AudioPerceptionModule(perception_config).to(device=device, dtype=dtype).eval()
-```
+**Fix:** `configs/canary_qwen.py` now builds `text_config` as a `Qwen3Config`
+with the real Qwen3-1.7B values (`rope_theta=1_000_000`, `head_dim=128`,
+`max_position_embeddings=40960`), and injects `rope_theta` when a partial
+`text_config` is supplied. Verified vs NeMo: 16 s 20 w → **38 w** (NeMo 37 w),
+32 s 8 w → **74 w**, 83.6 s → full 102 w. Regression test
+`test_canary_qwen_config_rope_theta`.
 
-where `dtype` is the **LLM's bfloat16**. This casts the entire FastConformer
-encoder (and the mel-spectrogram preprocessor's buffers) to bf16.
+### How it was found (per-layer hidden-state diff)
 
-- NeMo's reference inference runs the encoder in **fp32**, and
-  `FilterbankFeatures.forward` explicitly forces fp32 for the STFT and mel
-  filterbank via `torch.autocast(enabled=False)`.
-- bf16 carries ~3 significant decimal digits. Each of the 32 Conformer blocks
-  (rel-pos self-attention + depthwise conv + 2 FFNs) adds rounding error. The
-  error **compounds with sequence length** (more time steps, more attention
-  interactions), so short audio stays within tolerance while long audio drifts
-  until the LLM's audio-conditioning embeddings are wrong enough that decoding
-  skips spans.
+Feeding vLLM's exact layer-0 input into HF-transformers Qwen3 and diffing every
+decoder layer showed divergence starting at **layer 1** and compounding to a
+cosine-0.46 collapse at the final layer — and it was **identical in fp32 and
+bf16** (deterministic → functional, not numerical). A functional layer-1
+divergence in standard Qwen3 pointed at a config/RoPE mismatch, which traced to
+`rope_theta`.
 
-### Ruled out
+### Ruled out (each with direct evidence on the real model)
 
+- **bf16 precision (the original hypothesis in this spec).** fp32 and bf16
+  perception — and fp32 vs bf16 for the whole model — give **byte-identical**
+  truncated output. Not the cause. (The encoder-fp32 change was kept only as a
+  harmless correctness nicety; it does **not** fix the bug.)
+- **Encoder feed/weights.** vLLM's perception output vs NeMo's on the same
+  waveform: **cosine 1.0000**, 0.13 % rel diff. The audio embeddings are correct.
 - **Token-count / `masked_scatter` misalignment.** `_estimate_audio_tokens`
-  was checked against NeMo's `get_seq_len` and `calc_length`. They match
-  exactly: NeMo computes `floor((L + add_pad)/stride + 1.0)` and the port
-  computes `floor((L + add_pad)/stride) + 1.0`, which are equal because
-  `floor(x + 1.0) == floor(x) + 1`. The mel-length `floor((L + pad - n_fft)/hop)`
-  also matches (no `+1` in either). So placeholder count == encoder frame count;
-  this is not the bug.
+  equals the encoder's actual frame count exactly at runtime (est == actual for
+  every clip). Not the bug.
+- **Prompt tokens.** Byte-identical to NeMo's `PromptFormatter("qwen")`.
+- **LoRA merge.** Merging LoRA in HF (`merge_and_unload`) still transcribes
+  fully — merge is fine.
+- **Positions, chunked prefill, attention backend.** position_ids are a clean
+  0→213 monotonic; disabling chunked prefill and switching FlashAttention↔Triton
+  all leave the truncation unchanged.
 
 ## Goals
 
@@ -86,32 +101,30 @@ encoder (and the mel-spectrogram preprocessor's buffers) to bf16.
 
 ---
 
-## Part A — Precision fix
+## Part A — The actual fix: correct `rope_theta` (commit `b260d7c2`)
 
-**Files:** `vllm/model_executor/models/canary_qwen.py`,
-`vllm/transformers_utils/configs/canary_qwen.py`.
+**File:** `vllm/transformers_utils/configs/canary_qwen.py`.
 
-1. `_load_nemo_perception_module(config, device, dtype)` — build the module in
-   `torch.float32` regardless of the LLM dtype. Accept an explicit
-   `perception_dtype` argument.
-2. `CanaryQwenForConditionalGeneration.__init__` — read
-   `perception_dtype` from the HF config (default `"float32"`), resolve to a
-   `torch.dtype`, and pass it to the loader. Keep a record of the LLM dtype for
-   the output cast.
-3. `_process_audio_input` — keep `audio_signal` in fp32 (already the case), run
-   the encoder in fp32, then cast the returned per-item embeddings to the LLM
-   dtype before returning. (`_merge_multimodal_embeddings`'s `masked_scatter_`
-   already casts to the text-embedding dtype, so this is belt-and-suspenders and
-   keeps `embed_multimodal` outputs in the expected dtype.)
-4. `load_weights` — unchanged in logic; perception weights now load into fp32
-   params (values upcast cleanly).
+Build the LLM `text_config` as a **`Qwen3Config`** with the real Qwen3-1.7B
+values instead of a `Qwen2Config` with defaulted `rope_theta`:
 
-**Config:** add `perception_dtype: str = "float32"` to `CanaryQwenConfig`.
+- default `text_config`: `Qwen3Config(rope_theta=1_000_000.0, head_dim=128,
+  max_position_embeddings=40960, hidden_size=2048, intermediate_size=6144,
+  num_hidden_layers=28, num_attention_heads=16, num_key_value_heads=8,
+  rms_norm_eps=1e-6, vocab_size=151936, tie_word_embeddings=True)`;
+- when a partial `text_config` dict is supplied, `setdefault("rope_theta",
+  1_000_000.0)` before constructing `Qwen3Config(**text_config)`.
 
-**Risk:** fp32 encoder uses more memory and is slower than bf16. Acceptable:
-the encoder is small relative to the LLM, runs once per request under
-`no_grad`, and correctness is the priority. The knob allows opting back into
-bf16 for experiments.
+**Test:** `test_canary_qwen_config_rope_theta` asserts `rope_theta == 1e6` and
+`model_type == "qwen3"` for both the default and a partial `text_config`.
+
+### Part A′ — perception fp32 (kept, but NOT the fix)
+
+The `perception_dtype`/fp32-encoder change (running the NeMo perception module
+in fp32, casting only outputs to the LLM dtype) is retained as a harmless
+correctness nicety that matches NeMo, but empirically it does **not** change the
+transcript (fp32 == bf16). It can be reverted for a minimal diff without
+affecting the fix. It is NOT required for correctness.
 
 ---
 
@@ -131,10 +144,14 @@ Algorithm (overlapping windows + merge), following the paper's long-form recipe:
    paper's LCS merge.
 
 This is exposed as an offline utility (used by the example/eval script and by
-batch `llm.generate`), independent of the streaming server. It reuses the same
-fixed fp32 encoder path from Part A.
+batch `llm.generate`), independent of the streaming server.
 
-**Defaults:** `window_s=30`, `overlap_s=1`, configurable.
+**Defaults:** `window_s=30`, `overlap_s=1`, configurable. NOTE: with the
+`rope_theta` fix (Part A), single-shot `llm.generate` now transcribes long audio
+correctly (verified to 83.6 s), so this offline windowing is no longer required
+for correctness — it remains useful only for audio beyond the model's position
+envelope. Before the fix, a ≤8 s window was needed to stay under the truncation
+threshold; that workaround is now unnecessary.
 
 ---
 
@@ -222,11 +239,12 @@ implement it.
 ## Testing
 
 **Part A**
-- Extend `tests/models/multimodal/generation/test_canary_qwen.py`:
-  - Long-audio (>20 s) test asserting the fp32 path does not truncate the
-    transcript and matches expected reference text (WER threshold).
-  - Numerical guard: encoder embeddings for a long clip match a saved/NeMo
-    reference within fp32 tolerance. Skipped if NeMo unavailable.
+- `test_canary_qwen_config_rope_theta` (pure config, no checkpoint): asserts the
+  default and partial `text_config` resolve `rope_theta == 1_000_000.0` and
+  `model_type == "qwen3"`. This is the real regression guard.
+- `test_canary_qwen_long_audio_not_truncated` (checkpoint-gated): a >20 s clip
+  must not truncate. With the `rope_theta` fix this now passes; before it, long
+  audio dropped chunks.
 
 **Part B0**
 - Unit test for the LCS overlap merge (deterministic token lists).

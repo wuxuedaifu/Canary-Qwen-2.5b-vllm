@@ -48,7 +48,29 @@
 
 ---
 
-## Part A — Precision fix
+## Part A — Long-audio truncation fix
+
+> **CORRECTION (2026-07-01, after end-to-end testing).** The real root cause was
+> **not** encoder precision. It was a wrong LLM `rope_theta`: `CanaryQwenConfig`
+> built `text_config` as a `Qwen2Config` (no `rope_theta` → default 10000), but
+> the backbone is Qwen3-1.7B (`rope_theta=1_000_000`). The 100×-wrong RoPE base
+> corrupts positions in a length-dependent way → long-audio chunk drops.
+>
+> **The actual fix (commit `b260d7c2`), which supersedes Tasks 1–2 below as the
+> cause of the bug:** in `configs/canary_qwen.py`, build `text_config` as a
+> `Qwen3Config` with the real Qwen3-1.7B values (`rope_theta=1_000_000`,
+> `head_dim=128`, `max_position_embeddings=40960`), injecting `rope_theta` when a
+> partial `text_config` is given. Add `test_canary_qwen_config_rope_theta`.
+> Verified vs NeMo on H200: 16 s 20 w→38 w (NeMo 37 w), 32 s 8 w→74 w, 83.6 s →
+> full 102 w.
+>
+> Tasks 1–2 (perception `perception_dtype`/fp32) were implemented and are
+> harmless/kept, but they do **not** fix the bug (fp32 == bf16 output). They may
+> be reverted for a minimal diff. Task 3's long-audio test still applies and now
+> passes because of the `rope_theta` fix. See the spec's "Root cause (CONFIRMED)"
+> and "How it was found" for the full elimination trail (encoder cosine 1.0,
+> identical prompt tokens, LoRA-merge fine, positions clean, both attention
+> backends identical, per-layer diff → layer-1 functional divergence).
 
 ### Task 1: Add `perception_dtype` config field
 
