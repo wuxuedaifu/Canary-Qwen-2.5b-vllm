@@ -58,6 +58,19 @@ def test_canary_qwen_config_perception_dtype_default():
     assert cfg2.perception_dtype == "bfloat16"
 
 
+def test_canary_qwen_config_rope_theta():
+    # Regression: the LLM is Qwen3-1.7B (rope_theta=1e6). Using the Qwen2
+    # default (1e4) silently corrupts RoPE and truncates long-audio transcripts.
+    from vllm.transformers_utils.configs.canary_qwen import CanaryQwenConfig
+
+    cfg = CanaryQwenConfig()
+    assert cfg.text_config.rope_theta == 1000000.0
+    assert cfg.text_config.model_type == "qwen3"
+    # An explicit text_config without rope_theta must still get the Qwen3 value.
+    cfg2 = CanaryQwenConfig(text_config={"hidden_size": 2048})
+    assert cfg2.text_config.rope_theta == 1000000.0
+
+
 def test_resolve_perception_dtype():
     import torch
 

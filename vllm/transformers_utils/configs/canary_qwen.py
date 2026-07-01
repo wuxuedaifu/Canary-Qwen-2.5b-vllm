@@ -7,7 +7,7 @@ This config handles the NeMo-style config format used by Canary-Qwen models.
 
 from typing import Any
 
-from transformers import PretrainedConfig, Qwen2Config
+from transformers import PretrainedConfig, Qwen3Config
 
 
 class CanaryQwenConfig(PretrainedConfig):
@@ -55,21 +55,31 @@ class CanaryQwenConfig(PretrainedConfig):
         self.pretrained_weights = pretrained_weights
         self.perception_dtype = perception_dtype
 
-        # Create text config for the LLM backbone
+        # Create text config for the LLM backbone.
+        #
+        # NOTE: the LLM is Qwen3-1.7B, which uses rope_theta=1_000_000 (NOT the
+        # Qwen2 default of 10_000). Using the wrong rope_theta silently corrupts
+        # RoPE and causes length-dependent transcript truncation (short audio is
+        # fine, long audio drops large chunks). It MUST be a Qwen3 config with
+        # the real Qwen3-1.7B values below.
         if text_config is not None:
-            self.text_config = Qwen2Config(**text_config)
+            text_config = dict(text_config)
+            text_config.setdefault("rope_theta", 1000000.0)
+            self.text_config = Qwen3Config(**text_config)
         else:
-            # Default Qwen3-1.7B config (actual config from Qwen/Qwen3-1.7B)
-            self.text_config = Qwen2Config(
+            # Default Qwen3-1.7B config (actual values from Qwen/Qwen3-1.7B).
+            self.text_config = Qwen3Config(
                 vocab_size=151936,
                 hidden_size=2048,
                 intermediate_size=6144,
                 num_hidden_layers=28,
                 num_attention_heads=16,
                 num_key_value_heads=8,
+                head_dim=128,
                 hidden_act="silu",
-                max_position_embeddings=32768,
+                max_position_embeddings=40960,
                 rms_norm_eps=1e-6,
+                rope_theta=1000000.0,
                 tie_word_embeddings=True,
             )
 
